@@ -67,6 +67,7 @@ no_create_store_body() {
 utils_test_case results_file__default_home
 results_file__default_home_body() {
     HOME=home-dir
+    mkdir "${HOME}"
     create_empty_store
 
     atf_check -s exit:0 -o save:metadata.csv -e empty \

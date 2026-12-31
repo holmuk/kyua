@@ -37,6 +37,21 @@ EOF
 }
 
 
+utils_test_case nonexistent_home
+nonexistent_home_body() {
+    mkdir tmp
+    export HOME="${PWD}/missing"
+    export TMPDIR="${PWD}/tmp"
+    echo "syntax(2)" >Kyuafile
+
+    atf_check -s exit:0 -o ignore -e empty kyua test
+    atf_check -s exit:0 test ! -e "${HOME}"
+    atf_check -s exit:0 test -f tmp/kyua.*.log
+    atf_check -s exit:0 test -f results.*.db
+    atf_check -s exit:0 -o ignore -e empty kyua report
+}
+
+
 utils_test_case logfile__default
 logfile__default_body() {
     atf_check -s exit:0 test ! -d .kyua/logs/
@@ -121,6 +136,8 @@ atf_init_test_cases() {
     atf_add_test_case no_args
     atf_add_test_case unknown_option
     atf_add_test_case unknown_command
+
+    atf_add_test_case nonexistent_home
 
     atf_add_test_case logfile__default
     atf_add_test_case logfile__override
