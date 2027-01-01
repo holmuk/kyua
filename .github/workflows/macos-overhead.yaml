@@ -1,4 +1,4 @@
-name: macOS sanitizer overhead
+name: macOS sanitizer runtime
 "on":
   push:
     branches: [test-macos-sanitizers]
@@ -9,37 +9,40 @@ permissions:
 jobs:
   measure:
     runs-on: macos-latest
-    timeout-minutes: 55
-    env:
-      PROJECT_SRCDIR: ${{ github.workspace }}/project-src
-      PREFIX: ${{ github.workspace }}/root
-      CC: /opt/homebrew/opt/llvm@22/bin/clang
-      CXX: /opt/homebrew/opt/llvm@22/bin/clang++
-      CPP: /opt/homebrew/opt/llvm@22/bin/clang-cpp
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
         with:
-          path: project-src
-      - run: |
+          python-version: "3.13"
+      - name: Record host and locate compilers
+        run: |
           mkdir reports
-          brew install autoconf automake libtool llvm@22 lua pkgconf
-          echo /opt/homebrew/opt/llvm@22/bin >> "$GITHUB_PATH"
-          { sw_vers; uname -m; "$CXX" --version; brew list --versions; } > reports/host.txt
-      - uses: ./project-src/.github/actions/distcheck/prepare
-        with:
-          prefix: ${{ env.PREFIX }}
-      - run: |
-          cd project-src
-          autoreconf -isv -I "$PREFIX/share/aclocal"
-      - name: Compare compiler and runtime options
+          { sw_vers; uname -m; brew list --versions; } > reports/host.txt
+          for version in 22 20; do
+            if ! test -x "/opt/homebrew/opt/llvm@$version/bin/clang++"; then
+              brew install "llvm@$version" || echo "::warning::LLVM $version unavailable"
+            fi
+          done
+      - name: Measure process and leak check costs
         run: |
           failed=0
-          for mode in plain full asan ubsan; do
-            bash project-src/admin/ci-build/measure-macos.sh "$mode" || failed=1
+          for compiler in /opt/homebrew/opt/llvm@{22,20}/bin/clang++ /usr/bin/clang++; do
+            case "$compiler" in
+              *@22*) name=llvm22 ;;
+              *@20*) name=llvm20 ;;
+              *) name=apple ;;
+            esac
+            if [[ ! -x "$compiler" ]]; then
+              echo "$compiler missing" >> reports/host.txt
+              if [[ "$name" == llvm22 ]]; then failed=1; fi
+              continue
+            fi
+            python3 admin/ci-build/benchmark-runtime.py "$compiler" "reports/$name" || failed=1
           done
           exit "$failed"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: macos-overhead
+          name: macos-runtime
           path: reports/
