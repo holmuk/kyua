@@ -22,6 +22,7 @@ name: Quality Checks
         branches:
             - master
     push:
+        branches-ignore: [test-macos-sanitizers]
 
 jobs:
     what-changed:

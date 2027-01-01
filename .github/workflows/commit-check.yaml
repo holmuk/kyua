@@ -4,6 +4,7 @@ name: Commit Check
     pull_request:
     push:
         branches-ignore:
+            - test-macos-sanitizers
             - master
         tags-ignore:
             # Don't run the check on release tags.

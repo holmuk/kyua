@@ -1,0 +1,45 @@
+name: macOS sanitizer overhead
+"on":
+  push:
+    branches: [test-macos-sanitizers]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: macos-latest
+    timeout-minutes: 55
+    env:
+      PROJECT_SRCDIR: ${{ github.workspace }}/project-src
+      PREFIX: ${{ github.workspace }}/root
+      CC: /opt/homebrew/opt/llvm@22/bin/clang
+      CXX: /opt/homebrew/opt/llvm@22/bin/clang++
+      CPP: /opt/homebrew/opt/llvm@22/bin/clang-cpp
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: project-src
+      - run: |
+          mkdir reports
+          brew install autoconf automake libtool llvm@22 lua pkgconf
+          echo /opt/homebrew/opt/llvm@22/bin >> "$GITHUB_PATH"
+          { sw_vers; uname -m; "$CXX" --version; brew list --versions; } > reports/host.txt
+      - uses: ./project-src/.github/actions/distcheck/prepare
+        with:
+          prefix: ${{ env.PREFIX }}
+      - run: |
+          cd project-src
+          autoreconf -isv -I "$PREFIX/share/aclocal"
+      - name: Compare compiler and runtime options
+        run: |
+          failed=0
+          for mode in plain full asan ubsan; do
+            bash project-src/admin/ci-build/measure-macos.sh "$mode" || failed=1
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos-overhead
+          path: reports/
