@@ -1,48 +1,64 @@
-name: macOS sanitizer runtime
+name: Sanitizer runtime profiles
 "on":
   push:
     branches: [test-macos-sanitizers]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   measure:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - name: Record host and locate compilers
+      - name: Locate LLVM 22 and record host
         run: |
           mkdir reports
-          { sw_vers; uname -m; brew list --versions; } > reports/host.txt
-          for version in 22 20; do
-            if ! test -x "/opt/homebrew/opt/llvm@$version/bin/clang++"; then
-              brew install "llvm@$version" || echo "::warning::LLVM $version unavailable"
-            fi
-          done
-      - name: Measure process and leak check costs
+          uname -a > reports/host.txt
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sw_vers >> reports/host.txt
+            xcodebuild -version >> reports/host.txt
+            brew list --versions llvm@22 || brew install llvm@22
+            echo "CXX=$(brew --prefix llvm@22)/bin/clang++" >> "$GITHUB_ENV"
+          else
+            cat /etc/os-release >> reports/host.txt
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /usr/share/keyrings/llvm.gpg >/dev/null
+            echo 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' | sudo tee /etc/apt/sources.list.d/llvm.list
+            sudo apt-get update
+            sudo apt-get install -y clang-22 libclang-rt-22-dev
+            echo "CXX=clang++-22" >> "$GITHUB_ENV"
+          fi
+      - name: Measure startup, repeated leak checks and memory map walks
+        id: measure
+        timeout-minutes: 5
         run: |
-          failed=0
-          for compiler in /opt/homebrew/opt/llvm@{22,20}/bin/clang++ /usr/bin/clang++; do
-            case "$compiler" in
-              *@22*) name=llvm22 ;;
-              *@20*) name=llvm20 ;;
-              *) name=apple ;;
-            esac
-            if [[ ! -x "$compiler" ]]; then
-              echo "$compiler missing" >> reports/host.txt
-              if [[ "$name" == llvm22 ]]; then failed=1; fi
-              continue
-            fi
-            python3 admin/ci-build/benchmark-runtime.py "$compiler" "reports/$name" || failed=1
-          done
-          exit "$failed"
+          python3 -u admin/ci-build/benchmark-runtime.py "$CXX" reports
+          cat reports/{medians,check,maps}.csv
+      - name: Prepare Linux perf
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.measure.outcome != 'skipped' }}
+        run: |
+          sudo apt-get install -y linux-tools-generic
+          echo "PERF=$(find /usr/lib/linux-tools -name perf -type f | sort -V | tail -1)" >> "$GITHUB_ENV"
+          sudo sysctl -w kernel.perf_event_paranoid=1
+      - name: Profile repeated leak checks
+        if: ${{ !cancelled() && steps.measure.outcome != 'skipped' }}
+        timeout-minutes: 3
+        run: bash admin/ci-build/profile-runtime.sh reports lsan
+      - name: Profile ASan startup
+        if: ${{ !cancelled() && steps.measure.outcome != 'skipped' }}
+        timeout-minutes: 4
+        run: bash admin/ci-build/profile-runtime.sh reports asan
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: macos-runtime
+          name: runtime-${{ matrix.runner }}-llvm22
           path: reports/
